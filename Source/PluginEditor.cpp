@@ -667,32 +667,14 @@ void ParamPicker::listBoxItemClicked (int row, const MouseEvent&)
 }
 
 //==============================================================================
-//  Rack view (plug-in cards)
+//  Rack view (plug-in cards, one slider row per parameter)
 //==============================================================================
 namespace geo
 {
-    constexpr float pad = 2, gap = 12, sb = 10, inner = 8, title = 28, cellH = 66, macrosH = 100, ghostH = 144;
-    constexpr float knobR = 17, macroR = 21;
+    constexpr float pad = 2, gap = 12, sb = 10, inner = 8, title = 28, rowH = 26, ghostH = 92, ghostEmptyH = 200;
 }
 
-RackView::RackView (PlugMacroRackProcessor& p) : proc (p)
-{
-    nameEditor.setJustification (Justification::centred);
-    nameEditor.onReturnKey = [this] { nameEditor.giveAwayKeyboardFocus(); };
-    nameEditor.onEscapeKey = [this] { renaming = -1; nameEditor.setVisible (false); };
-    nameEditor.onFocusLost = [this]
-    {
-        if (renaming >= 0)
-        {
-            auto t = nameEditor.getText().trim();
-            proc.macroNames[(size_t) renaming] = t.isEmpty() ? pmr::defaultName (renaming) : t;
-        }
-        renaming = -1;
-        nameEditor.setVisible (false);
-        repaint();
-    };
-    addChildComponent (nameEditor);
-}
+RackView::RackView (PlugMacroRackProcessor& p) : proc (p) {}
 
 Array<int> RackView::orderedCards() const
 {
@@ -711,8 +693,8 @@ Array<int> RackView::orderedCards() const
 int RackView::cardMaxRow (int c) const
 {
     const auto& cd = proc.cards[(size_t) c];
-    const int cells = cd.params.size() + (cd.params.size() < pmr::visibleParams ? 1 : 0);   // the + cell only while there's room; the title + always works
-    return jmax (0, (cells + 2) / 3 - 2);
+    const int rows = cd.params.size() + (cd.params.size() < pmr::visibleRows ? 1 : 0);
+    return jmax (0, rows - pmr::visibleRows);
 }
 
 RackView::Layout RackView::makeLayout() const
@@ -724,68 +706,57 @@ RackView::Layout RackView::makeLayout() const
     const float cw = (W - 2.0f * gap * s) / 3.0f;
     const auto order = orderedCards();
 
-    float y = pad * s - scroll, rowH = 0.0f;
+    float y = pad * s - scroll, rowHt = 0.0f;
     int col = 0;
     auto place = [&] (float h) -> Rectangle<float>
     {
         auto r = Rectangle<float> ((float) col * (cw + gap * s), y, cw, h);
-        rowH = jmax (rowH, h);
-        if (++col == 3) { col = 0; y += rowH + gap * s; rowH = 0.0f; }
+        rowHt = jmax (rowHt, h);
+        if (++col == 3) { col = 0; y += rowHt + gap * s; rowHt = 0.0f; }
         return r;
     };
 
     for (int c : order)
     {
         auto& cd = proc.cards[(size_t) c];
-        const float h = (inner + title + (cd.collapsed ? 0.0f : 2 * cellH + 4) + macrosH + inner) * s;
+        const int total = cd.params.size() + (cd.params.size() < pmr::visibleRows ? 1 : 0);
+        const int shown = cd.collapsed ? 0 : jmin (total, pmr::visibleRows);
+        const float h = (inner + title + (float) shown * rowH + (shown > 0 ? 4.0f : 0.0f) + inner) * s;
         CardL cl;
         cl.card = c;
+        cl.totalRows = total;
         cl.r = place (h);
         auto b = cl.r.reduced (inner * s);
         cl.title = b.removeFromTop (title * s);
         cl.collapseBtn = cl.title.withWidth (22 * s);
         cl.addBtn = cl.title.withTrimmedLeft (cl.title.getWidth() - 24 * s);
-        if (! cd.collapsed)
+        if (shown > 0)
         {
-            cl.params = b.removeFromTop (2 * cellH * s);
             b.removeFromTop (4 * s);
-            const float cellW = cl.params.getWidth() / 3.0f;
-            const int cells = cd.params.size() + (cd.params.size() < pmr::visibleParams ? 1 : 0);   // the + cell only while there's room; the title + always works
-            cl.rows = (cells + 2) / 3;
-            const int first = jlimit (0, cardMaxRow (c), cd.scrollRow) * 3;
-            for (int i = first; i < jmin (cells, first + pmr::visibleParams); ++i)
+            cl.params = b.removeFromTop ((float) shown * rowH * s).withTrimmedRight (6 * s);
+            const int first = jlimit (0, cardMaxRow (c), cd.scrollRow);
+            for (int i = first; i < first + shown; ++i)
             {
-                const int slot = i - first;
-                auto cell = Rectangle<float> (cl.params.getX() + (float) (slot % 3) * cellW, cl.params.getY() + (float) (slot / 3) * cellH * s, cellW, cellH * s);
-                if (i >= cd.params.size()) { cl.addCell = cell; continue; }
-                KnobL k;
-                k.listIdx = i;
-                k.param = cd.params[i];
-                k.cell = cell;
-                k.r = knobR * s;
-                k.c = { cell.getCentreX(), cell.getY() + 4 * s + k.r * 1.3f };
-                cl.knobs.push_back (k);
+                auto row = Rectangle<float> (cl.params.getX(), cl.params.getY() + (float) (i - first) * rowH * s, cl.params.getWidth(), rowH * s);
+                if (i >= cd.params.size()) { cl.addRow = row; continue; }
+                RowL rl;
+                rl.listIdx = i;
+                rl.param = cd.params[i];
+                rl.row = row;
+                auto inside = row.reduced (4 * s, 0);
+                rl.name = inside.removeFromLeft (jmax (80.0f * s, inside.getWidth() * 0.36f));
+                rl.value = inside.removeFromRight (62 * s);
+                rl.bar = inside.reduced (8 * s, 0);
+                cl.rows.push_back (rl);
             }
-        }
-        cl.macros = b.removeFromTop (macrosH * s);
-        for (int k = 0; k < pmr::macrosPerCard; ++k)
-        {
-            auto half = cl.macros.withWidth (cl.macros.getWidth() / pmr::macrosPerCard).translated ((float) k * cl.macros.getWidth() / pmr::macrosPerCard, 0);
-            MacroL m;
-            m.m = pmr::pluginMacro (c, k);
-            m.r = macroR * s;
-            m.c = { half.getCentreX(), half.getY() + 6 * s + m.r * 1.35f };
-            m.nameR = Rectangle<float> (half.getX() + 4 * s, m.c.y + m.r * 1.35f + 2 * s, half.getWidth() - 8 * s, 15 * s);
-            m.assignR = Rectangle<float> (half.getCentreX() - 33 * s, m.nameR.getBottom() + 2 * s, 66 * s, 16 * s);
-            cl.macro[(size_t) k] = m;
         }
         L.cards.push_back (cl);
     }
 
     if (order.size() < pmr::maxCards)
-        L.ghost = order.isEmpty() ? Rectangle<float> (0, pad * s - scroll, W, jmin ((float) getHeight() - 2 * pad * s, 260 * s))
+        L.ghost = order.isEmpty() ? Rectangle<float> (0, pad * s - scroll, W, ghostEmptyH * s)
                                   : place (ghostH * s);
-    if (col != 0) y += rowH;
+    if (col != 0) y += rowHt;
     else y -= gap * s;
     if (order.isEmpty()) y = L.ghost.getBottom();
     L.contentH = y + scroll + pad * s;
@@ -799,6 +770,11 @@ RackView::Layout RackView::makeLayout() const
         L.thumb = Rectangle<float> (L.track.getX(), ty, sb * s, th);
     }
     return L;
+}
+
+float RackView::contentHeight() const
+{
+    return makeLayout().contentH;
 }
 
 void RackView::clampScroll (const Layout& L)
@@ -819,9 +795,13 @@ void RackView::scrollToCard (int card)
     repaint();
 }
 
-Point<float> RackView::ringPoint (Point<float> c, float r, double v) const
+const RackView::RowL* RackView::findRow (const Layout& L, int card, int param) const
 {
-    return c.getPointOnCircumference (r, kStart + (float) jlimit (0.0, 1.0, v) * (kEnd - kStart));
+    for (auto& c : L.cards)
+        if (c.card == card)
+            for (auto& r : c.rows)
+                if (r.param == param) return &r;
+    return nullptr;
 }
 
 RackView::Hit RackView::hitTest (const Layout& L, Point<float> p) const
@@ -830,7 +810,7 @@ RackView::Hit RackView::hitTest (const Layout& L, Point<float> p) const
     if (! L.thumb.isEmpty() && L.thumb.contains (p)) { h.part = Part::thumb; return h; }
     if (! L.track.isEmpty() && L.track.contains (p)) { h.part = Part::track; return h; }
     const int sel = proc.selectedMacro;
-    const float grab = 9.0f * uiScale;
+    const float grab = 8.0f * uiScale;
 
     for (auto& c : L.cards)
     {
@@ -838,43 +818,29 @@ RackView::Hit RackView::hitTest (const Layout& L, Point<float> p) const
         h.card = c.card;
         const auto& cd = proc.cards[(size_t) c.card];
         if (c.collapseBtn.contains (p)) { h.part = Part::collapse; return h; }
-        if (c.addBtn.contains (p) && ! cd.collapsed) { h.part = Part::add; return h; }
+        if (c.addBtn.contains (p)) { h.part = Part::add; return h; }
         if (c.title.contains (p)) { h.part = Part::title; return h; }
 
-        for (auto& k : c.knobs)
+        for (auto& r : c.rows)
         {
-            const int s = proc.slotFor (cd.fx, k.param);
+            if (! r.row.contains (p)) continue;
+            h.idx = r.param;
+            const int s = proc.slotFor (cd.fx, r.param);
             if (s >= 0 && proc.links[(size_t) s].find (sel) >= 0)
             {
-                const auto& li = proc.links[(size_t) s];
-                const float dS = p.getDistanceFrom (ringPoint (k.c, k.r * 1.3f, li.start));
-                const float dE = p.getDistanceFrom (ringPoint (k.c, k.r * 1.3f, proc.getEnd (s, sel)));
+                const float xs = r.bar.getX() + (float) proc.links[(size_t) s].start * r.bar.getWidth();
+                const float xe = r.bar.getX() + (float) proc.getEnd (s, sel) * r.bar.getWidth();
+                const float dS = std::abs (p.x - xs), dE = std::abs (p.x - xe);
                 if (jmin (dS, dE) <= grab)
                 {
-                    h.idx = k.param;
                     h.part = dE <= dS ? Part::endDot : Part::startDot;
                     return h;
                 }
             }
+            h.part = Part::param;
+            return h;
         }
-        for (auto& k : c.knobs)
-            if (k.cell.contains (p)) { h.part = Part::param; h.idx = k.param; return h; }
-        if (! c.addCell.isEmpty() && c.addCell.contains (p)) { h.part = Part::addCell; return h; }
-
-        for (int i = 0; i < pmr::macrosPerCard; ++i)
-        {
-            const auto& m = c.macro[(size_t) i];
-            h.idx = m.m;
-            if (pmr::isGlobal (sel) && proc.gLinked[(size_t) sel][(size_t) (m.m - pmr::numGlobal)])
-            {
-                const float amt = proc.gAmount[(size_t) sel][(size_t) (m.m - pmr::numGlobal)];
-                if (p.getDistanceFrom (ringPoint (m.c, m.r * 1.52f, proc.getKnob (m.m) + amt)) <= grab) { h.part = Part::macroEnd; return h; }
-            }
-            if (p.getDistanceFrom (m.c) <= m.r * 1.45f) { h.part = Part::macro; return h; }
-            if (m.nameR.contains (p)) { h.part = Part::macroName; return h; }
-            if (m.assignR.contains (p)) { h.part = Part::macroAssign; return h; }
-        }
-        h.idx = -1;
+        if (! c.addRow.isEmpty() && c.addRow.contains (p)) { h.part = Part::addRow; return h; }
         return h;
     }
     if (! L.ghost.isEmpty() && L.ghost.contains (p)) { h.part = Part::ghost; return h; }
@@ -945,90 +911,69 @@ void RackView::drawCard (Graphics& g, const CardL& c)
     const float s = uiScale;
     const auto& cd = proc.cards[(size_t) c.card];
     const bool missing = cd.fx < 0;
-    const int sel = proc.selectedMacro;
-    const bool ownsSel = pmr::cardOf (sel) == c.card;
 
     g.setColour (Pal::panel.withAlpha (0.55f));
     g.fillRoundedRectangle (c.r, 10.0f * s);
-    g.setColour (ownsSel ? Pal::macro (sel).withAlpha (0.55f) : Colour (0xff4a6178));
+    g.setColour (Colour (0xff4a6178));
     g.drawRoundedRectangle (c.r.reduced (0.5f), 10.0f * s, 1.3f * s);
 
     // title bar
+    const bool hotC = hover.card == c.card && hover.part == Part::collapse;
+    Path chev;
+    const auto cc = c.collapseBtn.getCentre();
+    const float a = 4.0f * s;
+    if (cd.collapsed) chev.addTriangle (cc.x - a * 0.6f, cc.y - a, cc.x - a * 0.6f, cc.y + a, cc.x + a * 0.8f, cc.y);
+    else              chev.addTriangle (cc.x - a, cc.y - a * 0.6f, cc.x + a, cc.y - a * 0.6f, cc.x, cc.y + a * 0.8f);
+    g.setColour (hotC ? Pal::text : Pal::dim);
+    g.fillPath (chev);
+
+    g.setColour (missing ? Pal::red : Pal::text);
+    g.setFont (uiFont (15.0f * s, true));
+    auto tr = c.title.withTrimmedLeft (26 * s).withTrimmedRight (28 * s);
+    String title = (missing ? "MISSING: " : "") + cd.name.toUpperCase();
+    if (cd.collapsed && cd.params.size() > 0) title << "  (" << cd.params.size() << ")";
+    g.drawText (title, tr, Justification::centred, true);
+
+    const bool hotA = hover.card == c.card && hover.part == Part::add;
+    auto ab = c.addBtn.withSizeKeepingCentre (20 * s, 20 * s);
+    g.setColour (hotA ? Pal::blue.withAlpha (0.25f) : Pal::panel);
+    g.fillRoundedRectangle (ab, 5 * s);
+    g.setColour (hotA ? Pal::blue : Pal::dim);
+    g.drawRoundedRectangle (ab, 5 * s, 1.0f);
+    g.fillRect (ab.withSizeKeepingCentre (9 * s, 1.6f * s));
+    g.fillRect (ab.withSizeKeepingCentre (1.6f * s, 9 * s));
+
+    if (cd.collapsed) return;
+
+    for (auto& r : c.rows) drawRow (g, c, r);
+
+    if (! c.addRow.isEmpty())
     {
-        const bool hotC = hover.card == c.card && hover.part == Part::collapse;
-        Path chev;
-        const auto cc = c.collapseBtn.getCentre();
-        const float a = 4.0f * s;
-        if (cd.collapsed) chev.addTriangle (cc.x - a * 0.6f, cc.y - a, cc.x - a * 0.6f, cc.y + a, cc.x + a * 0.8f, cc.y);
-        else              chev.addTriangle (cc.x - a, cc.y - a * 0.6f, cc.x + a, cc.y - a * 0.6f, cc.x, cc.y + a * 0.8f);
-        g.setColour (hotC ? Pal::text : Pal::dim);
-        g.fillPath (chev);
-
-        g.setColour (missing ? Pal::red : Pal::text);
-        g.setFont (uiFont (15.0f * s, true));
-        auto tr = c.title.withTrimmedLeft (26 * s).withTrimmedRight (28 * s);
-        g.drawText ((missing ? "MISSING: " : "") + cd.name.toUpperCase(), tr, Justification::centred, true);
-
-        if (! cd.collapsed)
-        {
-            const bool hotA = hover.card == c.card && hover.part == Part::add;
-            auto ab = c.addBtn.withSizeKeepingCentre (20 * s, 20 * s);
-            g.setColour (hotA ? Pal::blue.withAlpha (0.25f) : Pal::panel);
-            g.fillRoundedRectangle (ab, 5 * s);
-            g.setColour (hotA ? Pal::blue : Pal::dim);
-            g.drawRoundedRectangle (ab, 5 * s, 1.0f);
-            g.fillRect (ab.withSizeKeepingCentre (9 * s, 1.6f * s));
-            g.fillRect (ab.withSizeKeepingCentre (1.6f * s, 9 * s));
-        }
-        else
-        {
-            g.setColour (Pal::faint.brighter (0.3f));
-            g.setFont (uiFont (11.0f * s));
-            g.drawText (String (cd.params.size()), c.addBtn, Justification::centred);
-        }
+        const bool hot = hover.card == c.card && hover.part == Part::addRow;
+        auto r = c.addRow.reduced (2 * s, 3 * s);
+        Path outline;
+        outline.addRoundedRectangle (r, 5.0f * s);
+        Path dashed;
+        const float dashes[] = { 3.0f * s, 3.0f * s };
+        PathStrokeType (1.1f * s).createDashedStroke (dashed, outline, dashes, 2);
+        g.setColour (hot ? Pal::blue : Pal::faint.brighter (0.2f));
+        g.fillPath (dashed);
+        g.setFont (uiFont (10.5f * s, true));
+        g.drawText (cd.params.isEmpty() ? "+  ADD PARAMETERS" : "+  ADD", r, Justification::centred);
     }
 
-    if (! cd.collapsed)
+    // scroll indicator when there are more rows than fit
+    const int maxRow = cardMaxRow (c.card);
+    if (maxRow > 0)
     {
-        for (auto& k : c.knobs) drawParam (g, c, k);
-
-        if (! c.addCell.isEmpty())
-        {
-            const bool hot = hover.card == c.card && hover.part == Part::addCell;
-            const auto ctr = Point<float> (c.addCell.getCentreX(), c.addCell.getY() + 4 * s + geo::knobR * s * 1.3f);
-            const float r = geo::knobR * s;
-            Path circ;
-            circ.addEllipse (ctr.x - r, ctr.y - r, r * 2, r * 2);
-            Path dashed;
-            const float dashes[] = { 3.0f * s, 3.0f * s };
-            PathStrokeType (1.2f * s).createDashedStroke (dashed, circ, dashes, 2);
-            g.setColour (hot ? Pal::blue : Pal::faint.brighter (0.2f));
-            g.fillPath (dashed);
-            g.fillRect (Rectangle<float> (8 * s, 1.5f * s).withCentre (ctr));
-            g.fillRect (Rectangle<float> (1.5f * s, 8 * s).withCentre (ctr));
-            g.setFont (uiFont (10.5f * s, true));
-            g.drawText (cd.params.isEmpty() ? "ADD PARAMETERS" : "ADD", c.addCell.withTop (c.addCell.getBottom() - 16 * s), Justification::centred);
-        }
-
-        // scroll indicator for more than 6 parameters
-        const int maxRow = cardMaxRow (c.card);
-        if (maxRow > 0)
-        {
-            auto tr = Rectangle<float> (c.params.getRight() - 2 * s, c.params.getY() + 4 * s, 3 * s, c.params.getHeight() - 8 * s);
-            g.setColour (Pal::faint.withAlpha (0.6f));
-            g.fillRoundedRectangle (tr, 1.5f * s);
-            const float th = tr.getHeight() * 2.0f / (float) c.rows;
-            const float ty = tr.getY() + (tr.getHeight() - th) * (float) jlimit (0, maxRow, cd.scrollRow) / (float) maxRow;
-            g.setColour (Pal::dim);
-            g.fillRoundedRectangle (tr.withY (ty).withHeight (th), 1.5f * s);
-        }
-
-        // divider
-        g.setColour (Pal::panelEdge.withAlpha (0.7f));
-        g.drawHorizontalLine ((int) (c.macros.getY() - 2 * s), c.macros.getX() + 10 * s, c.macros.getRight() - 10 * s);
+        auto st = Rectangle<float> (c.params.getRight() + 2 * s, c.params.getY() + 2 * s, 3 * s, c.params.getHeight() - 4 * s);
+        g.setColour (Pal::faint.withAlpha (0.6f));
+        g.fillRoundedRectangle (st, 1.5f * s);
+        const float th = st.getHeight() * (float) pmr::visibleRows / (float) c.totalRows;
+        const float ty = st.getY() + (st.getHeight() - th) * (float) jlimit (0, maxRow, cd.scrollRow) / (float) maxRow;
+        g.setColour (Pal::dim);
+        g.fillRoundedRectangle (st.withY (ty).withHeight (th), 1.5f * s);
     }
-
-    for (auto& m : c.macro) drawMacro (g, c, m);
 
     if (missing)
     {
@@ -1037,263 +982,137 @@ void RackView::drawCard (Graphics& g, const CardL& c)
     }
 }
 
-void RackView::drawParam (Graphics& g, const CardL& c, const KnobL& k)
+void RackView::drawRow (Graphics& g, const CardL& c, const RowL& r)
 {
     const float s = uiScale;
     const auto& cd = proc.cards[(size_t) c.card];
     const int sel = proc.selectedMacro;
-    const int slot = proc.slotFor (cd.fx, k.param);
+    const int slot = proc.slotFor (cd.fx, r.param);
     const bool missing = cd.fx < 0;
-    const double live = missing ? 0.0 : proc.paramValue (cd.fx, k.param);
-    const bool hot = (hover.card == c.card && hover.idx == k.param && (hover.part == Part::param || hover.part == Part::startDot || hover.part == Part::endDot))
-                  || (drag.card == c.card && drag.idx == k.param && drag.part != Part::none);
-    const float ringR = k.r * 1.3f;
-    auto angle = [&] (double v) { return kStart + (float) jlimit (0.0, 1.0, v) * (kEnd - kStart); };
-    auto arc = [&] (float rad, double a, double b, Colour col, float w)
+    const double live = missing ? 0.0 : proc.paramValue (cd.fx, r.param);
+    const bool hot = (hover.card == c.card && hover.idx == r.param && hover.part != Part::none)
+                  || (drag.card == c.card && drag.idx == r.param && drag.part != Part::none);
+    auto xAt = [&] (double v) { return r.bar.getX() + (float) jlimit (0.0, 1.0, v) * r.bar.getWidth(); };
+    const float cy = r.row.getCentreY();
+    const float th = 6.0f * s;
+
+    if (hot)
     {
-        if (std::abs (a - b) < 0.002) return;
-        Path p;
-        p.addCentredArc (k.c.x, k.c.y, rad, rad, 0.0f, angle (jmin (a, b)), angle (jmax (a, b)), true);
-        g.setColour (col);
-        g.strokePath (p, PathStrokeType (w, PathStrokeType::curved, PathStrokeType::rounded));
-    };
-
-    arc (ringR, 0.0, 1.0, Pal::faint.withAlpha (0.7f), 3.0f * s);
-
-    bool selHere = false;
-    if (slot >= 0)
-    {
-        const auto& li = proc.links[(size_t) slot];
-        int stack = 0;
-        for (auto& a : li.as)
-        {
-            if (a.macro < 0 || a.macro == sel) continue;
-            arc (ringR + (5.0f + 3.5f * (float) stack++) * s, li.start, li.start + a.span, Pal::macro (a.macro).withAlpha (0.8f), 2.0f * s);
-        }
-        selHere = li.find (sel) >= 0;
-        if (selHere) arc (ringR, li.start, proc.getEnd (slot, sel), Pal::macro (sel), 4.0f * s);
-    }
-    else if (! missing)
-        arc (ringR, 0.0, live, Pal::blue.withAlpha (0.55f), 3.0f * s);
-
-    // body
-    const float r = k.r;
-    g.setColour (Colours::black.withAlpha (0.45f));
-    g.fillEllipse (k.c.x - r, k.c.y - r + 1.5f * s, r * 2, r * 2);
-    g.setGradientFill (ColourGradient (Pal::knobTop, k.c.x, k.c.y - r, Pal::knobBottom, k.c.x, k.c.y + r, false));
-    g.fillEllipse (k.c.x - r, k.c.y - r, r * 2, r * 2);
-    g.setColour (Colours::white.withAlpha (hot ? 0.3f : 0.12f));
-    g.drawEllipse (k.c.x - r + 0.5f, k.c.y - r + 0.5f, r * 2 - 1, r * 2 - 1, 1.0f);
-
-    if (! missing)
-    {
-        const float a = angle (live);
-        g.setColour (slot >= 0 ? Pal::live : Colours::white);
-        g.drawLine ({ k.c.getPointOnCircumference (r * 0.25f, a), k.c.getPointOnCircumference (r * 0.92f, a) }, 2.2f * s);
-        if (slot >= 0)
-        {
-            const auto o = ringPoint (k.c, ringR, live);
-            const float d = 4.0f * s;
-            g.fillEllipse (o.x - d * 0.5f, o.y - d * 0.5f, d, d);
-        }
+        g.setColour (Pal::cardHover.withAlpha (0.8f));
+        g.fillRoundedRectangle (r.row.reduced (0, 1 * s), 5 * s);
     }
 
-    // range dots for the selected macro
-    if (selHere)
-    {
-        const auto& li = proc.links[(size_t) slot];
-        auto dot = [&] (double v, bool isEnd)
-        {
-            const auto p = ringPoint (k.c, ringR, v);
-            const bool hov = hover.card == c.card && hover.idx == k.param && hover.part == (isEnd ? Part::endDot : Part::startDot);
-            const float rad = (isEnd ? 4.6f : 4.0f) * s + (hov ? 1.2f * s : 0.0f);
-            g.setColour (isEnd ? Pal::gold : Colours::white);
-            g.fillEllipse (p.x - rad, p.y - rad, rad * 2, rad * 2);
-            if (isEnd)
-            {
-                g.setColour (Pal::badge);
-                const float ir = 1.6f * s;
-                g.fillEllipse (p.x - ir, p.y - ir, ir * 2, ir * 2);
-            }
-        };
-        dot (li.start, false);
-        dot (proc.getEnd (slot, sel), true);
-    }
-
-    // assign mode
+    // learn mode outline
     if (learnMacro >= 0 && ! missing)
     {
-        const bool allowed = pmr::isGlobal (learnMacro) || pmr::cardOf (learnMacro) == c.card;
         const bool on = slot >= 0 && proc.links[(size_t) slot].find (learnMacro) >= 0;
-        if (allowed)
+        const auto col = Pal::macro (learnMacro);
+        auto o = r.row.reduced (0.5f, 2 * s);
+        if (on)
         {
-            const float pulse = 0.55f + 0.45f * std::sin ((float) Time::getMillisecondCounter() * 0.006f);
-            const auto col = Pal::macro (learnMacro);
-            const float rr = ringR + 7.0f * s;
-            if (on)
-            {
-                g.setColour (col);
-                g.drawEllipse (k.c.x - rr, k.c.y - rr, rr * 2, rr * 2, 2.0f * s);
-            }
-            else
-            {
-                Path circ;
-                circ.addEllipse (k.c.x - rr, k.c.y - rr, rr * 2, rr * 2);
-                Path dashed;
-                const float dashes[] = { 3.0f * s, 3.0f * s };
-                PathStrokeType (1.4f * s).createDashedStroke (dashed, circ, dashes, 2);
-                g.setColour (col.withAlpha (pulse));
-                g.fillPath (dashed);
-            }
+            g.setColour (col);
+            g.drawRoundedRectangle (o, 5 * s, 1.6f * s);
         }
         else
         {
-            g.setColour (Pal::bgBottom.withAlpha (0.5f));
-            g.fillEllipse (k.c.x - ringR, k.c.y - ringR, ringR * 2, ringR * 2);
-        }
-    }
-
-    // label
-    auto lab = k.cell.withTop (k.cell.getBottom() - 16 * s).reduced (2 * s, 0);
-    g.setFont (uiFont (10.5f * s, true));
-    if (hot && ! missing)
-    {
-        g.setColour (Pal::blue);
-        g.drawText (proc.formatValue (cd.fx, k.param, live), lab, Justification::centred, true);
-    }
-    else
-    {
-        g.setColour (slot >= 0 ? Pal::text.withAlpha (0.85f) : Pal::dim);
-        g.drawText (cd.paramNames[k.listIdx].toUpperCase(), lab, Justification::centred, true);
-    }
-}
-
-void RackView::drawMacro (Graphics& g, const CardL& c, const MacroL& m)
-{
-    const float s = uiScale;
-    const int sel = proc.selectedMacro;
-    const bool isSel = sel == m.m;
-    const auto col = Pal::macro (m.m);
-    const float knobV = proc.getKnob (m.m);
-    const float out = proc.macroOut[(size_t) m.m].load();
-    const float r = m.r;
-    const int j = m.m - pmr::numGlobal;
-    auto angle = [&] (double v) { return kStart + (float) jlimit (0.0, 1.0, v) * (kEnd - kStart); };
-    auto arc = [&] (float rad, double a, double b, Colour cl, float w)
-    {
-        if (std::abs (a - b) < 0.002) return;
-        Path p;
-        p.addCentredArc (m.c.x, m.c.y, rad, rad, 0.0f, angle (jmin (a, b)), angle (jmax (a, b)), true);
-        g.setColour (cl);
-        g.strokePath (p, PathStrokeType (w, PathStrokeType::curved, PathStrokeType::rounded));
-    };
-
-    if (isSel)
-    {
-        auto hl = Rectangle<float> (m.c.x - r * 1.9f, m.c.y - r * 1.55f, r * 3.8f, m.assignR.getBottom() - (m.c.y - r * 1.55f) + 3 * s);
-        g.setColour (Pal::cardHover);
-        g.fillRoundedRectangle (hl, 8 * s);
-        g.setColour (col.withAlpha (0.8f));
-        g.drawRoundedRectangle (hl, 8 * s, 1.3f * s);
-    }
-
-    arc (r * 1.18f, 0.0, 1.0, Pal::faint.withAlpha (0.7f), 3.5f * s);
-    arc (r * 1.18f, 0.0, knobV, col.withAlpha (0.9f), 3.5f * s);
-
-    const bool modOn = proc.getType (m.m) != mods::off;
-    if (modOn) arc (r * 1.34f, knobV, knobV + proc.getDepth (m.m), Pal::gold.withAlpha (0.85f), 2.5f * s);
-
-    bool anyGlobal = false;
-    int stack = 0;
-    for (int g2 = 0; g2 < pmr::numGlobal; ++g2)
-    {
-        if (! proc.gLinked[(size_t) g2][(size_t) j]) continue;
-        anyGlobal = true;
-        const float amt = proc.gAmount[(size_t) g2][(size_t) j];
-        if (g2 == sel)
-        {
-            arc (r * 1.52f, knobV, knobV + amt, Pal::macro (g2), 3.5f * s);
-            const auto p = ringPoint (m.c, r * 1.52f, knobV + amt);
-            const float rad = 4.6f * s;
-            g.setColour (Pal::gold);
-            g.fillEllipse (p.x - rad, p.y - rad, rad * 2, rad * 2);
-            g.setColour (Pal::badge);
-            g.fillEllipse (p.x - 1.6f * s, p.y - 1.6f * s, 3.2f * s, 3.2f * s);
-        }
-        else
-            arc (r * 1.52f + 3.5f * s * (float) stack++, knobV, knobV + amt, Pal::macro (g2).withAlpha (0.75f), 2.0f * s);
-    }
-    if (modOn || anyGlobal)
-    {
-        const auto p = ringPoint (m.c, r * 1.34f, out);
-        const float d = 5.5f * s;
-        g.setColour (Pal::live);
-        g.fillEllipse (p.x - d * 0.5f, p.y - d * 0.5f, d, d);
-    }
-
-    // body
-    g.setColour (Colours::black.withAlpha (0.5f));
-    g.fillEllipse (m.c.x - r, m.c.y - r + 2.0f * s, r * 2, r * 2);
-    g.setGradientFill (ColourGradient (Pal::knobTop, m.c.x, m.c.y - r, Pal::knobBottom, m.c.x, m.c.y + r, false));
-    g.fillEllipse (m.c.x - r, m.c.y - r, r * 2, r * 2);
-    const float ri = r * 0.80f;
-    g.setColour (Colour (0xff131c26));
-    g.fillEllipse (m.c.x - ri, m.c.y - ri, ri * 2, ri * 2);
-    g.setColour (Pal::text);
-    g.setFont (uiFont (r * 0.42f, true));
-    g.drawText (String (roundToInt ((modOn || anyGlobal ? out : knobV) * 100.0f)) + "%", Rectangle<float> (m.c.x - ri, m.c.y - r * 0.25f, ri * 2, r * 0.5f), Justification::centred);
-    const float a = angle (knobV);
-    g.setColour (Colours::white);
-    g.drawLine ({ m.c.getPointOnCircumference (r * 0.84f, a), m.c.getPointOnCircumference (r * 0.98f, a) }, 2.5f * s);
-
-    // global assign mode
-    if (pmr::isGlobal (learnMacro))
-    {
-        const auto gc = Pal::macro (learnMacro);
-        const float rr = r * 1.7f;
-        if (proc.gLinked[(size_t) learnMacro][(size_t) j])
-        {
-            g.setColour (gc);
-            g.drawEllipse (m.c.x - rr, m.c.y - rr, rr * 2, rr * 2, 2.0f * s);
-        }
-        else
-        {
-            const float pulse = 0.55f + 0.45f * std::sin ((float) Time::getMillisecondCounter() * 0.006f);
-            Path circ;
-            circ.addEllipse (m.c.x - rr, m.c.y - rr, rr * 2, rr * 2);
+            const float pulse = 0.5f + 0.45f * std::sin ((float) Time::getMillisecondCounter() * 0.006f);
+            Path outline;
+            outline.addRoundedRectangle (o, 5.0f * s);
             Path dashed;
             const float dashes[] = { 3.0f * s, 3.0f * s };
-            PathStrokeType (1.4f * s).createDashedStroke (dashed, circ, dashes, 2);
-            g.setColour (gc.withAlpha (pulse));
+            PathStrokeType (1.2f * s).createDashedStroke (dashed, outline, dashes, 2);
+            g.setColour (col.withAlpha (pulse));
             g.fillPath (dashed);
         }
     }
 
-    // name + assign pill
-    if (renaming != m.m)
+    // name
+    g.setColour (slot >= 0 ? Pal::text.withAlpha (0.9f) : Pal::dim);
+    g.setFont (uiFont (11.0f * s, slot >= 0));
+    g.drawText (cd.paramNames[r.listIdx], r.name, Justification::centredLeft, true);
+
+    // track
+    auto track = Rectangle<float> (r.bar.getX(), cy - th * 0.5f, r.bar.getWidth(), th);
+    g.setColour (Pal::badge);
+    g.fillRoundedRectangle (track, th * 0.5f);
+    g.setColour (Pal::faint.withAlpha (0.8f));
+    g.drawRoundedRectangle (track, th * 0.5f, 1.0f);
+
+    if (slot < 0)
     {
-        g.setColour (isSel ? col : Pal::text.withAlpha (0.85f));
-        g.setFont (uiFont (12.0f * s, true));
-        g.drawText (proc.macroNames[(size_t) m.m].toUpperCase(), m.nameR, Justification::centred, true);
-    }
-    const bool learning = learnMacro == m.m;
-    const bool hotA = hover.card == c.card && hover.idx == m.m && hover.part == Part::macroAssign;
-    auto ar = m.assignR;
-    if (learning)
-    {
-        g.setColour (Pal::gold);
-        g.fillRoundedRectangle (ar, ar.getHeight() * 0.5f);
+        if (! missing)
+        {
+            g.setColour (Pal::blue.withAlpha (0.75f));
+            g.fillRoundedRectangle (track.withWidth (jmax (th, xAt (live) - track.getX())), th * 0.5f);
+            const float rad = 4.5f * s;
+            g.setColour (Colours::white);
+            g.fillEllipse (xAt (live) - rad, cy - rad, rad * 2, rad * 2);
+        }
     }
     else
     {
-        g.setColour (hotA ? Colour (0xff1a2633) : Pal::panel);
-        g.fillRoundedRectangle (ar, ar.getHeight() * 0.5f);
-        g.setColour (hotA ? col : Pal::panelEdge);
-        g.drawRoundedRectangle (ar, ar.getHeight() * 0.5f, 1.0f);
+        const auto& li = proc.links[(size_t) slot];
+        // other macros' ranges: thin lines under the track
+        int stack = 0;
+        for (auto& a : li.as)
+        {
+            if (a.macro < 0 || a.macro == sel) continue;
+            const float yy = cy + th * 0.5f + (3.0f + 3.0f * (float) stack++) * s;
+            const float x1 = xAt (li.start), x2 = xAt (li.start + a.span);
+            g.setColour (Pal::macro (a.macro).withAlpha (0.9f));
+            g.fillRoundedRectangle (Rectangle<float> (jmin (x1, x2), yy - 1.0f * s, jmax (2.0f * s, std::abs (x2 - x1)), 2.0f * s), 1.0f * s);
+        }
+
+        const bool selHere = li.find (sel) >= 0;
+        if (selHere)
+        {
+            const float x1 = xAt (li.start), x2 = xAt (proc.getEnd (slot, sel));
+            g.setColour (Pal::macro (sel).withAlpha (0.85f));
+            g.fillRoundedRectangle (Rectangle<float> (jmin (x1, x2), track.getY(), jmax (th, std::abs (x2 - x1)), th), th * 0.5f);
+        }
+        else
+        {
+            // resting value tick
+            g.setColour (Colours::white.withAlpha (0.7f));
+            g.fillRect (Rectangle<float> (xAt (li.start) - 1.0f * s, track.getY() - 2 * s, 2 * s, th + 4 * s));
+        }
+
+        // live value
+        if (! missing)
+        {
+            g.setColour (Pal::live);
+            g.fillRoundedRectangle (Rectangle<float> (xAt (live) - 1.2f * s, cy - 7 * s, 2.4f * s, 14 * s), 1.2f * s);
+        }
+
+        if (selHere)
+        {
+            auto dot = [&] (double v, bool isEnd)
+            {
+                const bool hov = hover.card == c.card && hover.idx == r.param && hover.part == (isEnd ? Part::endDot : Part::startDot);
+                const float rad = (isEnd ? 5.5f : 5.0f) * s + (hov ? 1.2f * s : 0.0f);
+                const float x = xAt (v);
+                g.setColour (Colours::black.withAlpha (0.4f));
+                g.fillEllipse (x - rad, cy - rad + 1.0f * s, rad * 2, rad * 2);
+                g.setColour (isEnd ? Pal::gold : Colours::white);
+                g.fillEllipse (x - rad, cy - rad, rad * 2, rad * 2);
+                if (isEnd)
+                {
+                    g.setColour (Pal::badge);
+                    g.fillEllipse (x - 1.8f * s, cy - 1.8f * s, 3.6f * s, 3.6f * s);
+                }
+            };
+            dot (li.start, false);
+            dot (proc.getEnd (slot, sel), true);
+        }
     }
-    g.setColour (learning ? Pal::badge : (hotA ? Pal::text : Pal::dim));
-    g.setFont (uiFont (10.0f * s, true));
-    g.drawText (learning ? "DONE" : "ASSIGN", ar, Justification::centred);
+
+    // value
+    if (! missing)
+    {
+        g.setColour (hot ? Pal::blue : Pal::text.withAlpha (0.75f));
+        g.setFont (uiFont (10.5f * s, hot));
+        g.drawText (proc.formatValue (cd.fx, r.param, live), r.value, Justification::centredRight, true);
+    }
 }
 
 //------------------------------------------------------------------------------
@@ -1303,20 +1122,17 @@ void RackView::mouseMove (const MouseEvent& e)
     if (h.part != hover.part || h.card != hover.card || h.idx != hover.idx)
     {
         hover = h;
-        setMouseCursor (h.part == Part::startDot || h.part == Part::endDot || h.part == Part::macroEnd ? MouseCursor::DraggingHandCursor
-                        : h.part == Part::param || h.part == Part::macro ? MouseCursor::UpDownResizeCursor
+        setMouseCursor (h.part == Part::startDot || h.part == Part::endDot ? MouseCursor::LeftRightResizeCursor
+                        : h.part == Part::param ? MouseCursor::LeftRightResizeCursor
                         : h.part == Part::none || h.part == Part::title ? MouseCursor::NormalCursor
                         : MouseCursor::PointingHandCursor);
         String tip;
         switch (h.part)
         {
-            case Part::param:      tip = "Drag: change the value (moves every range with it). Right-click: assign, invert, curve, remove."; break;
+            case Part::param:      tip = "Drag left/right: change the value (every range moves with it). Double-click: type it. Right-click: assign, invert, curve, remove."; break;
             case Part::startDot:   tip = "Start of the range (macro at 0%). Double-click to type values."; break;
             case Part::endDot:     tip = "End of the range (macro at 100%). Double-click to type values."; break;
-            case Part::macro:      tip = "Plug-in macro: only controls this plug-in. Click to select, drag to turn. Right-click for more."; break;
-            case Part::macroEnd:   tip = "How far the selected global macro pushes this macro."; break;
-            case Part::macroName:  tip = "Double-click to rename"; break;
-            case Part::add: case Part::addCell: tip = "Choose which parameters show up on this card"; break;
+            case Part::add: case Part::addRow: tip = "Choose which parameters show up on this card"; break;
             case Part::title:      tip = "Double-click: open the plug-in's window. Right-click for more."; break;
             default: break;
         }
@@ -1335,11 +1151,6 @@ void RackView::clickParam (int card, int param)
 {
     const auto& cd = proc.cards[(size_t) card];
     if (cd.fx < 0) return;
-    if (pmr::isPluginMacro (learnMacro) && pmr::cardOf (learnMacro) != card)
-    {
-        if (onToast) onToast (proc.macroNames[(size_t) learnMacro] + " only controls " + proc.cards[(size_t) pmr::cardOf (learnMacro)].name + ". Use a global macro for this one.", true);
-        return;
-    }
     const int s = proc.slotFor (cd.fx, param);
     if (s >= 0 && proc.links[(size_t) s].find (learnMacro) >= 0)
     {
@@ -1352,28 +1163,18 @@ void RackView::clickParam (int card, int param)
     else if (msg.isNotEmpty() && onToast) onToast (msg, true);
 }
 
-void RackView::clickMacro (int m)
-{
-    proc.toggleMacroLink (learnMacro, m);
-    const bool on = proc.gLinked[(size_t) learnMacro][(size_t) (m - pmr::numGlobal)];
-    if (onToast) onToast ((on ? "Linked " : "Unlinked ") + proc.macroNames[(size_t) m] + " of " + proc.cards[(size_t) pmr::cardOf (m)].name
-                          + (on ? " to " : " from ") + proc.macroNames[(size_t) learnMacro], false);
-}
-
 void RackView::mouseDown (const MouseEvent& e)
 {
     auto L = makeLayout();
     const auto h = hitTest (L, e.position);
     drag = {};
     dragChanged = false;
-    dragStarted = false;
-    lastY = e.position.y;
+    lastX = e.position.x;
     if (h.part == Part::none) return;
 
     if (e.mods.isPopupMenu())
     {
         if (h.part == Part::param || h.part == Part::startDot || h.part == Part::endDot) paramMenu (h.card, h.idx);
-        else if (h.part == Part::macro || h.part == Part::macroName || h.part == Part::macroEnd || h.part == Part::macroAssign) macroMenu (h.card, h.idx);
         else if (h.card >= 0) cardMenu (h.card);
         return;
     }
@@ -1396,7 +1197,7 @@ void RackView::mouseDown (const MouseEvent& e)
             repaint();
             return;
         case Part::add:
-        case Part::addCell:
+        case Part::addRow:
             openPicker (h.card);
             return;
         case Part::ghost:
@@ -1414,23 +1215,8 @@ void RackView::mouseDown (const MouseEvent& e)
         }
         case Part::startDot:
         case Part::endDot:
+            if (learnMacro >= 0) { clickParam (h.card, h.idx); repaint(); return; }
             drag = h;
-            return;
-        case Part::macro:
-            if (pmr::isGlobal (learnMacro)) { clickMacro (h.idx); repaint(); return; }
-            if (onSelectMacro) onSelectMacro (h.idx);
-            dragValue = proc.getKnob (h.idx);
-            drag = h;
-            return;
-        case Part::macroEnd:
-            drag = h;
-            return;
-        case Part::macroName:
-            if (onSelectMacro) onSelectMacro (h.idx);
-            return;
-        case Part::macroAssign:
-            if (onToggleLearn) onToggleLearn (h.idx);
-            repaint();
             return;
         default:
             return;
@@ -1441,8 +1227,8 @@ void RackView::mouseDrag (const MouseEvent& e)
 {
     if (drag.part == Part::none) return;
     const bool fine = e.mods.isShiftDown();
-    const float dy = lastY - e.position.y;
-    lastY = e.position.y;
+    const float dx = e.position.x - lastX;
+    lastX = e.position.x;
     const int sel = proc.selectedMacro;
 
     auto L = makeLayout();
@@ -1456,25 +1242,14 @@ void RackView::mouseDrag (const MouseEvent& e)
         return;
     }
 
-    // find the knob centre for angle-based dragging
-    Point<float> centre;
-    for (auto& c : L.cards)
-        if (c.card == drag.card)
-        {
-            for (auto& k : c.knobs) if (k.param == drag.idx) centre = k.c;
-            for (auto& m : c.macro) if (m.m == drag.idx) centre = m.c;
-        }
-    auto angleValue = [&] (Point<float> p)
-    {
-        const auto rel = p - centre;
-        const float a = std::atan2 (rel.x, -rel.y);
-        return (double) jlimit (0.0f, 1.0f, (a + 0.8f * MathConstants<float>::pi) / (1.6f * MathConstants<float>::pi));
-    };
-
+    const auto* row = findRow (L, drag.card, drag.idx);
+    if (row == nullptr) return;
+    const float w = jmax (1.0f, row->bar.getWidth());
     const auto& cd = proc.cards[(size_t) drag.card];
+
     if (drag.part == Part::param)
     {
-        dragValue = jlimit (0.0, 1.0, dragValue + dy * (fine ? 0.001 : 0.005));
+        dragValue = jlimit (0.0, 1.0, dragValue + (double) (dx / w) * (fine ? 0.15 : 1.0));
         proc.setParamValue (cd.fx, drag.idx, dragValue);
         dragChanged = true;
     }
@@ -1482,21 +1257,17 @@ void RackView::mouseDrag (const MouseEvent& e)
     {
         const int s = proc.slotFor (cd.fx, drag.idx);
         if (s < 0 || proc.links[(size_t) s].find (sel) < 0) return;
-        const double v = angleValue (e.position);
+        double v;
+        if (fine)
+        {
+            const double cur = drag.part == Part::endDot ? proc.getEnd (s, sel) : proc.links[(size_t) s].start;
+            v = cur + (double) (dx / w) * 0.15;
+        }
+        else
+            v = (double) ((e.position.x - row->bar.getX()) / w);
+        v = jlimit (0.0, 1.0, v);
         if (drag.part == Part::endDot) proc.setEnd (s, sel, v, false);
         else proc.setRange (s, sel, v, proc.getEnd (s, sel), false);     // this macro's end stays put
-        dragChanged = true;
-    }
-    else if (drag.part == Part::macro)
-    {
-        dragValue = jlimit (0.0, 1.0, dragValue + dy * (fine ? 0.001 : 0.005));
-        proc.setKnob (drag.idx, (float) dragValue, ! dragStarted, false);
-        dragStarted = true;
-        dragChanged = true;
-    }
-    else if (drag.part == Part::macroEnd && pmr::isGlobal (sel))
-    {
-        proc.setMacroAmount (sel, drag.idx, (float) (angleValue (e.position) - proc.getKnob (drag.idx)));
         dragChanged = true;
     }
     repaint();
@@ -1504,9 +1275,7 @@ void RackView::mouseDrag (const MouseEvent& e)
 
 void RackView::mouseUp (const MouseEvent&)
 {
-    if (drag.part == Part::macro && dragStarted)
-        proc.setKnob (drag.idx, (float) dragValue, false, true);
-    else if (dragChanged && (drag.part == Part::param || drag.part == Part::startDot || drag.part == Part::endDot))
+    if (dragChanged && (drag.part == Part::param || drag.part == Part::startDot || drag.part == Part::endDot))
         proc.undo (drag.part == Part::param ? "change value" : "adjust range");
     drag = {};
     repaint();
@@ -1514,24 +1283,17 @@ void RackView::mouseUp (const MouseEvent&)
 
 void RackView::mouseDoubleClick (const MouseEvent& e)
 {
+    if (learnMacro >= 0) return;
     const auto h = hitTest (makeLayout(), e.position);
     if (h.part == Part::title && h.card >= 0)
         proc.reaper.showFX (proc.currentTrack(), proc.cards[(size_t) h.card].fx);
-    else if (h.part == Part::macroName)
-    {
-        auto L = makeLayout();
-        for (auto& c : L.cards)
-            for (auto& m : c.macro)
-                if (m.m == h.idx) rename (m.m, m.nameR);
-    }
-    else if (h.part == Part::macro && learnMacro < 0)
-        proc.setKnob (h.idx, 0.0f, true, true);
-    else if ((h.part == Part::param || h.part == Part::startDot || h.part == Part::endDot) && learnMacro < 0)
+    else if (h.part == Part::startDot || h.part == Part::endDot)
     {
         const int s = proc.slotFor (proc.cards[(size_t) h.card].fx, h.idx);
-        if (s >= 0 && proc.links[(size_t) s].find (proc.selectedMacro) >= 0)
-            typeRange (s, proc.selectedMacro);
+        if (s >= 0) typeRange (s, proc.selectedMacro);
     }
+    else if (h.part == Part::param)
+        typeValue (h.card, h.idx);
 }
 
 void RackView::mouseWheelMove (const MouseEvent& e, const MouseWheelDetails& w)
@@ -1564,12 +1326,6 @@ void RackView::paramMenu (int card, int param)
     menu.addSectionHeader (cd.paramNames[cd.params.indexOf (param)] + "  -  " + cd.name);
     for (int g = 0; g < pmr::numGlobal; ++g)
         assignM.addItem (100 + g, proc.macroNames[(size_t) g], true, on (g));
-    assignM.addSeparator();
-    for (int k = 0; k < pmr::macrosPerCard; ++k)
-    {
-        const int m = pmr::pluginMacro (card, k);
-        assignM.addItem (110 + k, proc.macroNames[(size_t) m] + "  (this plug-in)", true, on (m));
-    }
     menu.addSubMenu ("Assign to", assignM);
     if (selHere)
     {
@@ -1578,7 +1334,7 @@ void RackView::paramMenu (int card, int param)
         menu.addSeparator();
         menu.addSectionHeader ("Range on " + proc.macroNames[(size_t) sel]);
         menu.addItem (1, "Invert (swap start and end)");
-        menu.addItem (2, "Type exact values...");
+        menu.addItem (2, "Type exact range...");
         const float curves[] = { 0.0f, 0.5f, 1.0f, -0.5f, -1.0f };
         const char* names[] = { "Linear", "Moves more at the start", "Moves a lot more at the start", "Moves more at the end", "Moves a lot more at the end" };
         for (int i = 0; i < 5; ++i) curveM.addItem (200 + i, names[i], true, std::abs (cur - curves[i]) < 0.01f);
@@ -1586,6 +1342,7 @@ void RackView::paramMenu (int card, int param)
         menu.addItem (3, "Remove from " + proc.macroNames[(size_t) sel]);
     }
     menu.addSeparator();
+    menu.addItem (6, "Type exact value...");
     menu.addItem (4, "Open plug-in window");
     menu.addItem (5, "Remove from card");
 
@@ -1595,9 +1352,9 @@ void RackView::paramMenu (int card, int param)
         if (safe == nullptr || r == 0) return;
         auto& p = safe->proc;
         const int fx = p.cards[(size_t) card].fx;
-        if (r >= 100 && r < 120)
+        if (r >= 100 && r < 100 + pmr::numGlobal)
         {
-            const int m = r < 110 ? r - 100 : pmr::pluginMacro (card, r - 110);
+            const int m = r - 100;
             const int slot = p.slotFor (fx, param);
             if (slot >= 0 && p.links[(size_t) slot].find (m) >= 0) p.unassign (slot, m);
             else
@@ -1617,45 +1374,7 @@ void RackView::paramMenu (int card, int param)
         else if (r == 3) p.unassign (s, sel);
         else if (r == 4) p.reaper.showFX (p.currentTrack(), fx);
         else if (r == 5) p.removeParam (card, param);
-        safe->repaint();
-    });
-}
-
-void RackView::macroMenu (int card, int m)
-{
-    PopupMenu menu;
-    menu.addSectionHeader (proc.macroNames[(size_t) m] + "  -  " + proc.cards[(size_t) card].name);
-    menu.addItem (1, "Rename...");
-    menu.addItem (2, learnMacro == m ? "Stop assigning" : "Assign parameters...");
-    menu.addItem (3, "Reset knob to 0%");
-    const int j = m - pmr::numGlobal;
-    bool anyG = false;
-    for (int g = 0; g < pmr::numGlobal; ++g)
-        if (proc.gLinked[(size_t) g][(size_t) j])
-        {
-            if (! anyG) { menu.addSeparator(); anyG = true; }
-            menu.addItem (10 + g, "Amount from " + proc.macroNames[(size_t) g] + " ("
-                                  + String (roundToInt (proc.gAmount[(size_t) g][(size_t) j] * 100.0f)) + "%)...");
-            menu.addItem (20 + g, "Unlink from " + proc.macroNames[(size_t) g]);
-        }
-    menu.addSeparator();
-    menu.addItem (4, "Remove all of this macro's ranges", proc.countTargets (m) > 0);
-
-    SafePointer<RackView> safe (this);
-    menu.showMenuAsync (PopupMenu::Options().withMousePosition(), [safe, m] (int r)
-    {
-        if (safe == nullptr || r == 0) return;
-        auto& p = safe->proc;
-        if (r == 1)
-        {
-            auto L = safe->makeLayout();
-            for (auto& c : L.cards) for (auto& mm : c.macro) if (mm.m == m) safe->rename (m, mm.nameR);
-        }
-        else if (r == 2) { if (safe->onToggleLearn) safe->onToggleLearn (m); }
-        else if (r == 3) p.setKnob (m, 0.0f, true, true);
-        else if (r == 4) { for (int s = 0; s < pmr::numSlots; ++s) if (p.links[(size_t) s].valid) p.unassign (s, m); }
-        else if (r >= 10 && r < 14) safe->typeAmount (r - 10, m);
-        else if (r >= 20 && r < 24) p.toggleMacroLink (r - 20, m);
+        else if (r == 6) safe->typeValue (card, param);
         safe->repaint();
     });
 }
@@ -1678,11 +1397,7 @@ void RackView::cardMenu (int card)
         if (r == 1) p.cards[(size_t) card].collapsed = ! p.cards[(size_t) card].collapsed;
         else if (r == 2) safe->openPicker (card);
         else if (r == 3) p.reaper.showFX (p.currentTrack(), p.cards[(size_t) card].fx);
-        else if (r == 4)
-        {
-            p.removeCard (card);
-            if (safe->onSelectMacro) safe->onSelectMacro (p.selectedMacro);
-        }
+        else if (r == 4) p.removeCard (card);
         safe->clampScroll (safe->makeLayout());
         safe->repaint();
     });
@@ -1732,35 +1447,31 @@ void RackView::typeRange (int s, int macro)
     }), true);
 }
 
-void RackView::typeAmount (int g, int pm)
+void RackView::typeValue (int card, int param)
 {
-    const int j = pm - pmr::numGlobal;
-    auto* w = new AlertWindow ("Amount: " + proc.macroNames[(size_t) g] + "  >  " + proc.macroNames[(size_t) pm],
-                               "How far " + proc.macroNames[(size_t) g] + " at 100% pushes this macro (-100 to 100).",
+    const auto& cd = proc.cards[(size_t) card];
+    if (cd.fx < 0) return;
+    const int s = proc.slotFor (cd.fx, param);
+    const double cur = s >= 0 ? proc.links[(size_t) s].start : proc.paramValue (cd.fx, param);
+    const String pname = cd.paramNames[cd.params.indexOf (param)];
+    auto* w = new AlertWindow ("Value: " + pname,
+                               String (s >= 0 ? "Resting value (every range moves with it). " : "")
+                                   + "From 0 to 100 (% of the parameter's range).\nNow: " + proc.formatValue (cd.fx, param, cur),
                                MessageBoxIconType::NoIcon);
-    w->addTextEditor ("amt", String (proc.gAmount[(size_t) g][(size_t) j] * 100.0f, 1), "Amount %");
+    w->addTextEditor ("v", String (cur * 100.0, 1), "Value %");
     w->addButton ("OK", 1, KeyPress (KeyPress::returnKey));
     w->addButton ("Cancel", 0, KeyPress (KeyPress::escapeKey));
     SafePointer<RackView> safe (this);
-    w->enterModalState (true, ModalCallbackFunction::create ([safe, w, g, pm] (int r)
+    w->enterModalState (true, ModalCallbackFunction::create ([safe, w, card, param] (int r)
     {
         if (safe != nullptr && r == 1)
         {
-            safe->proc.setMacroAmount (g, pm, (float) w->getTextEditorContents ("amt").getDoubleValue() / 100.0f);
+            auto& p = safe->proc;
+            p.setParamValue (p.cards[(size_t) card].fx, param, jlimit (0.0, 1.0, w->getTextEditorContents ("v").getDoubleValue() / 100.0));
+            p.undo ("change value");
             safe->repaint();
         }
     }), true);
-}
-
-void RackView::rename (int m, Rectangle<float> where)
-{
-    renaming = m;
-    nameEditor.setFont (uiFont (12.0f * uiScale, true));
-    nameEditor.setBounds (where.expanded (4 * uiScale, 3 * uiScale).toNearestInt());
-    nameEditor.setText (proc.macroNames[(size_t) m], false);
-    nameEditor.setVisible (true);
-    nameEditor.grabKeyboardFocus();
-    nameEditor.selectAll();
 }
 
 //==============================================================================
@@ -1780,8 +1491,6 @@ PlugMacroRackEditor::PlugMacroRackEditor (PlugMacroRackProcessor& p)
         addAndMakeVisible (c);
     }
 
-    rack.onSelectMacro = [this] (int m) { select (m); };
-    rack.onToggleLearn = [this] (int m) { toggleLearn (m); };
     rack.onAddPlugin = [this] { addPluginMenu(); };
     rack.onToast = [this] (const String& t, bool w) { toast (t, w); };
     addAndMakeVisible (rack);
@@ -1808,9 +1517,9 @@ PlugMacroRackEditor::PlugMacroRackEditor (PlugMacroRackProcessor& p)
     setWantsKeyboardFocus (true);
 
     // read the remembered size first: setResizeLimits() triggers resized(), which stores the size
-    const int savedW = jlimit (900, 2600, proc.editorWidth), savedH = jlimit (720, 1800, proc.editorHeight);
+    const int savedW = jlimit (900, 2600, proc.editorWidth), savedH = jlimit (560, 1800, proc.editorHeight);
     setResizable (true, true);
-    setResizeLimits (900, 720, 2600, 1800);
+    setResizeLimits (900, 560, 2600, 1800);
     setSize (savedW, savedH);
 
     proc.refresh (true);
@@ -1828,7 +1537,6 @@ PlugMacroRackEditor::~PlugMacroRackEditor()
 void PlugMacroRackEditor::select (int m)
 {
     m = jlimit (0, pmr::numMacros - 1, m);
-    if (pmr::isPluginMacro (m) && ! proc.cards[(size_t) pmr::cardOf (m)].used) m = 0;
     proc.selectedMacro = m;
     for (int i = 0; i < cells.size(); ++i)
         cells[i]->setSelected (i == m);
@@ -1842,26 +1550,23 @@ void PlugMacroRackEditor::toggleLearn (int m)
     {
         learnMacro = -1;
         rack.learnMacro = -1;
-        if (pmr::isGlobal (m)) cells[m]->setLearning (false);
+        cells[m]->setLearning (false);
         rack.repaint();
         return;
     }
     if (! proc.reaper.isAvailable())
     {
         toast ("Assigning needs REAPER.", true);
-        if (pmr::isGlobal (m)) cells[m]->setLearning (false);
+        cells[m]->setLearning (false);
         return;
     }
-    if (pmr::isGlobal (learnMacro)) cells[learnMacro]->setLearning (false);
+    if (learnMacro >= 0) cells[learnMacro]->setLearning (false);
     learnMacro = m;
     rack.learnMacro = m;
-    if (pmr::isGlobal (m)) cells[m]->setLearning (true);
+    cells[m]->setLearning (true);
     select (m);
     lastTouchValid = proc.reaper.getLastTouched (lastTouch);
-    if (pmr::isGlobal (m))
-        toast ("Click knobs on the cards (plug-in macros too), or move knobs in any plug-in window on this track. Click DONE when finished.");
-    else
-        toast ("Click knobs on the " + proc.cards[(size_t) pmr::cardOf (m)].name + " card, or move its knobs in its own window. Click DONE when finished.");
+    toast ("Click sliders on the cards, or move knobs in any plug-in window on this track. Click DONE when finished.");
     rack.repaint();
 }
 
@@ -1953,10 +1658,9 @@ void PlugMacroRackEditor::timerCallback()
     else if (tick % 120 == 0) proc.refresh (true);
     else if (tick % 15 == 0) proc.refresh (false);
 
-    if (pmr::isPluginMacro (proc.selectedMacro) && ! proc.cards[(size_t) pmr::cardOf (proc.selectedMacro)].used)
-        select (0);
-    if (pmr::isPluginMacro (learnMacro) && ! proc.cards[(size_t) pmr::cardOf (learnMacro)].used)
-        toggleLearn (learnMacro);
+    // the global macros sit right under the cards: re-layout when the cards grow or shrink
+    if (std::abs (rack.contentHeight() - lastRackContent) > 0.5f)
+        resized();
 
     if (learnMacro >= 0 || proc.touchToAdd)
     {
@@ -2060,8 +1764,7 @@ void PlugMacroRackEditor::paint (Graphics& g)
     // rack header hint
     g.setColour (Pal::dim);
     g.setFont (uiFont (11.0f * sc));
-    const String sel = proc.macroNames[(size_t) proc.selectedMacro].toUpperCase()
-                       + (pmr::isPluginMacro (proc.selectedMacro) ? " (" + proc.cards[(size_t) pmr::cardOf (proc.selectedMacro)].name + ")" : String());
+    const String sel = proc.macroNames[(size_t) proc.selectedMacro].toUpperCase();
     g.drawText ("Selected: " + sel + "   |   drag the dots to set ranges   |   Shift = fine   |   right-click = more",
                 rackHeader.withTrimmedLeft (touchButton.getRight() - rackHeader.getX() + (int) (14 * sc)), Justification::centredRight, true);
 
@@ -2071,14 +1774,14 @@ void PlugMacroRackEditor::paint (Graphics& g)
     g.drawText ("GLOBAL MACROS", globalsHeader, Justification::centredLeft);
     g.setColour (Pal::dim);
     g.setFont (uiFont (11.0f * sc));
-    g.drawText ("control any card parameter and any plug-in macro", globalsHeader.withTrimmedLeft ((int) (120 * sc)), Justification::centredLeft);
+    g.drawText ("click one to see its ranges on the cards", globalsHeader.withTrimmedLeft ((int) (120 * sc)), Justification::centredLeft);
 }
 
 void PlugMacroRackEditor::resized()
 {
     proc.editorWidth = getWidth();
     proc.editorHeight = getHeight();
-    sc = jmin (getWidth() / 1100.0f, getHeight() / 920.0f);
+    sc = jmin (getWidth() / 1100.0f, getHeight() / 640.0f);
     look.uiScale = sc;
 
     auto b = getLocalBounds();
@@ -2100,14 +1803,24 @@ void PlugMacroRackEditor::resized()
     }
     b.removeFromTop ((int) (8 * sc));
 
-    stripArea = b.removeFromBottom ((int) (120 * sc));
+    // cards first, then the global macros and the modulator right under them.
+    // The cards get the room they need; if that's more than there is, they scroll.
+    const int below = (int) ((6 + 22 + 110 + 8 + 120) * sc);
+    const int avail = jmax ((int) (80 * sc), b.getHeight() - below);
+    rack.uiScale = sc;
+    rack.setBounds (b.withHeight (avail));                 // width first: the content height depends on it
+    lastRackContent = rack.contentHeight();
+    const int rackH = jmin (avail, (int) std::ceil (lastRackContent));
+    rackArea = b.removeFromTop (rackH);
+    rack.setBounds (rackArea);
+
+    b.removeFromTop ((int) (6 * sc));
+    globalsHeader = b.removeFromTop ((int) (22 * sc));
+    globalsArea = b.removeFromTop ((int) (110 * sc));
+    b.removeFromTop ((int) (8 * sc));
+    stripArea = b.removeFromTop ((int) (120 * sc));
     strip.uiScale = sc;
     strip.setBounds (stripArea);
-    b.removeFromBottom ((int) (8 * sc));
-    globalsArea = b.removeFromBottom ((int) (110 * sc));
-    globalsHeader = b.removeFromBottom ((int) (22 * sc));
-    b.removeFromBottom ((int) (6 * sc));
-    rackArea = b;
 
     const int cw = globalsArea.getWidth() / pmr::numGlobal;
     for (int i = 0; i < cells.size(); ++i)
@@ -2116,6 +1829,5 @@ void PlugMacroRackEditor::resized()
         cells[i]->setBounds (globalsArea.getX() + i * cw, globalsArea.getY(), cw, globalsArea.getHeight());
         cells[i]->name.setFont (uiFont (15.0f * sc, true));
     }
-    rack.uiScale = sc;
-    rack.setBounds (rackArea);
+    repaint();
 }

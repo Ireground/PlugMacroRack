@@ -11,12 +11,11 @@ namespace Pal
         live { 0xff7fe0a8 }, red { 0xffe8645a },
         knobTop { 0xff3c4c5e }, knobBottom { 0xff17212b }, badge { 0xff0d151d };
 
-    // one colour per macro: globals 1-4, then plug-in macros A / B
+    // one colour per global macro
     inline juce::Colour macro (int m)
     {
         static const juce::Colour g[] = { juce::Colour (0xff5ab4e8), juce::Colour (0xffb48cf2), juce::Colour (0xfff08a5d), juce::Colour (0xff9ad16b) };
-        if (pmr::isGlobal (m)) return g[m];
-        return ((m - pmr::numGlobal) % pmr::macrosPerCard) == 0 ? juce::Colour (0xff4fd1c5) : juce::Colour (0xffe879b0);
+        return g[juce::jlimit (0, 3, m)];
     }
 }
 
@@ -165,7 +164,7 @@ private:
 };
 
 //==============================================================================
-//  The plug-in cards
+//  The plug-in cards (one slider row per parameter)
 //==============================================================================
 class RackView : public juce::Component, public juce::SettableTooltipClient
 {
@@ -184,28 +183,24 @@ public:
     float uiScale = 1.0f;
     int learnMacro = -1;                          // set by the editor
 
-    std::function<void (int)> onSelectMacro;
-    std::function<void (int)> onToggleLearn;      // ASSIGN button of a plug-in macro
     std::function<void()> onAddPlugin;
     std::function<void (const juce::String&, bool)> onToast;
 
     void openPicker (int card);
     void scrollToCard (int card);
+    float contentHeight() const;                  // height needed to show every card (at the current width)
 
 private:
-    enum class Part { none, title, collapse, add, param, startDot, endDot, addCell, macro, macroEnd, macroName, macroAssign, ghost, thumb, track };
+    enum class Part { none, title, collapse, add, param, startDot, endDot, addRow, ghost, thumb, track };
     struct Hit { Part part = Part::none; int card = -1, idx = -1; };
 
-    struct KnobL { int listIdx = -1, param = -1; juce::Point<float> c; float r = 0; juce::Rectangle<float> cell; };
-    struct MacroL { int m = -1; juce::Point<float> c; float r = 0; juce::Rectangle<float> nameR, assignR; };
+    struct RowL { int listIdx = -1, param = -1; juce::Rectangle<float> row, name, bar, value; };
     struct CardL
     {
         int card = -1;
-        juce::Rectangle<float> r, title, collapseBtn, addBtn, params, macros;
-        std::vector<KnobL> knobs;
-        juce::Rectangle<float> addCell;
-        std::array<MacroL, pmr::macrosPerCard> macro;
-        int rows = 0;
+        juce::Rectangle<float> r, title, collapseBtn, addBtn, params, addRow;
+        std::vector<RowL> rows;
+        int totalRows = 0;
     };
     struct Layout
     {
@@ -217,29 +212,23 @@ private:
     Layout makeLayout() const;
     Hit hitTest (const Layout&, juce::Point<float>) const;
     juce::Array<int> orderedCards() const;
-    juce::Point<float> ringPoint (juce::Point<float> c, float r, double v) const;
     void drawCard (juce::Graphics&, const CardL&);
-    void drawParam (juce::Graphics&, const CardL&, const KnobL&);
-    void drawMacro (juce::Graphics&, const CardL&, const MacroL&);
+    void drawRow (juce::Graphics&, const CardL&, const RowL&);
     void paramMenu (int card, int param);
-    void macroMenu (int card, int m);
     void cardMenu (int card);
     void typeRange (int slot, int macro);
-    void typeAmount (int g, int pm);
-    void rename (int m, juce::Rectangle<float> where);
+    void typeValue (int card, int param);
     void clickParam (int card, int param);
-    void clickMacro (int m);
     void clampScroll (const Layout&);
     int  cardMaxRow (int card) const;
+    const RowL* findRow (const Layout&, int card, int param) const;
 
     PlugMacroRackProcessor& proc;
     float scroll = 0.0f;
     Hit hover, drag;
-    bool dragChanged = false, dragStarted = false;
-    float lastY = 0.0f, thumbGrabY = 0.0f, thumbGrabScroll = 0.0f;
+    bool dragChanged = false;
+    float lastX = 0.0f, thumbGrabY = 0.0f, thumbGrabScroll = 0.0f;
     double dragValue = 0.0;
-    juce::TextEditor nameEditor;
-    int renaming = -1;
     juce::Component::SafePointer<juce::CallOutBox> picker;
 };
 
@@ -276,6 +265,7 @@ private:
 
     juce::Rectangle<int> headerArea, rackHeader, rackArea, globalsHeader, globalsArea, stripArea;
     float sc = 1.0f;
+    float lastRackContent = -1.0f;
 
     int learnMacro = -1;
     ReaperBridge::Touched lastTouch;

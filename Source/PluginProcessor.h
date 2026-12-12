@@ -7,8 +7,7 @@
 //  PlugMacroRack
 //
 //  Plug-in cards: each card shows chosen parameters of one plug-in in this
-//  track's FX chain, plus 2 macros that only control that plug-in.
-//  4 global macros can control any card parameter and any plug-in macro.
+//  track's FX chain as sliders. 4 global macros control any card parameter.
 //
 //  How the links work: every assigned target parameter is linked (REAPER
 //  parameter link) to one of our internal "link" outputs. We compute the final
@@ -23,32 +22,18 @@
 namespace pmr
 {
     constexpr int numGlobal = 4;
+    constexpr int numMacros = numGlobal;   // only global macros (card macros were removed in 1.1)
     constexpr int maxCards = 12;
-    constexpr int macrosPerCard = 2;
-    constexpr int numPluginMacros = maxCards * macrosPerCard;
-    constexpr int numMacros = numGlobal + numPluginMacros;
     constexpr int numSlots = 64;           // link outputs: one per assigned target parameter
-    constexpr int maxAssign = numGlobal + macrosPerCard;   // a parameter can be on at most 6 macros
+    constexpr int maxAssign = numGlobal;   // a parameter can be on all 4 macros at once
     constexpr int maxParamsPerCard = 32;
-    constexpr int visibleParams = 6;       // 3 x 2 knobs, more scroll inside the card
+    constexpr int visibleRows = 10;        // slider rows shown per card, more scroll inside the card
 
     inline bool isGlobal (int m)             { return m >= 0 && m < numGlobal; }
-    inline bool isPluginMacro (int m)        { return m >= numGlobal && m < numMacros; }
-    inline int  cardOf (int m)               { return isPluginMacro (m) ? (m - numGlobal) / macrosPerCard : -1; }
-    inline int  pluginMacro (int card, int k) { return numGlobal + card * macrosPerCard + k; }
-
     inline juce::String linkId (int s)       { return "link" + juce::String (s + 1); }
-    inline juce::String macroId (int m)
-    {
-        return isGlobal (m) ? "g" + juce::String (m + 1)
-                            : "c" + juce::String (cardOf (m) + 1) + juce::String::charToString ((juce::juce_wchar) ('a' + (m - numGlobal) % macrosPerCard));
-    }
+    inline juce::String macroId (int m)      { return "g" + juce::String (m + 1); }
     inline juce::String pid (int m, const char* n) { return "m" + juce::String (m + 1) + "_" + n; }
-    inline juce::String defaultName (int m)
-    {
-        return isGlobal (m) ? "Global " + juce::String (m + 1)
-                            : "Macro " + juce::String::charToString ((juce::juce_wchar) ('A' + (m - numGlobal) % macrosPerCard));
-    }
+    inline juce::String defaultName (int m)  { return "Global " + juce::String (m + 1); }
 }
 
 //==============================================================================
@@ -87,7 +72,7 @@ public:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
 
     // ---- live values for the GUI ------------------------------------------
-    std::array<std::atomic<float>, pmr::numMacros> macroOut {};    // final value (after modulator + global links)
+    std::array<std::atomic<float>, pmr::numMacros> macroOut {};    // final value (knob + modulator)
     float getKnob (int m) const  { return apvts.getRawParameterValue (pmr::macroId (m))->load(); }
     int   getType (int m) const  { return (int) apvts.getRawParameterValue (pmr::pid (m, "type"))->load(); }
     float getDepth (int m) const { return apvts.getRawParameterValue (pmr::pid (m, "depth"))->load() * 0.01f; }
@@ -120,10 +105,6 @@ public:
     };
     std::array<Link, pmr::numSlots> links;
 
-    // global macro -> plug-in macro (amount -1..1, Bitwig style: added on top of the plug-in macro)
-    std::array<std::array<bool, pmr::numPluginMacros>, pmr::numGlobal> gLinked {};
-    std::array<std::array<float, pmr::numPluginMacros>, pmr::numGlobal> gAmount {};
-
     enum class Status { notReaper, noTrack, notFound, ok, multiple };
     Status status = Status::notReaper;
     int ourFx = -1;
@@ -154,11 +135,7 @@ public:
     void setCurve (int slot, int macro, float c);
     double getEnd (int slot, int macro) const;
     double targetValue (int slot) const;               // what the link output currently sends
-    int  countTargets (int macro) const;               // parameters + plug-in macros
-
-    // global -> plug-in macro links
-    void toggleMacroLink (int global, int pm);
-    void setMacroAmount (int global, int pm, float amount);
+    int  countTargets (int macro) const;
 
     // direct control of a parameter (unlinked) / its resting value (linked)
     double paramValue (int fx, int param) const { return reaper.getParamNormalized (currentTrack(), fx, param); }
@@ -169,7 +146,7 @@ public:
 
     // ---- other UI state ----------------------------------------------------
     std::array<juce::String, pmr::numMacros> macroNames;
-    int editorWidth = 1100, editorHeight = 920;
+    int editorWidth = 1100, editorHeight = 760;
     int selectedMacro = 0;
     bool touchToAdd = false;
 
@@ -188,7 +165,6 @@ private:
     int  findOurFx (void* track);
     int  findFreeSlot() const;
     void writeLinkConfig (int slot);                   // REAPER plink: param = link output
-    void resetCardMacros (int card);
     void refreshCardNames (int card);
 
     // audio side
@@ -197,7 +173,6 @@ private:
     std::array<std::atomic<float>, pmr::numSlots> aStart {};
     std::array<std::array<std::atomic<int>, pmr::maxAssign>, pmr::numSlots> aMacro {};
     std::array<std::array<std::atomic<float>, pmr::maxAssign>, pmr::numSlots> aSpan {}, aCurve {};
-    std::array<std::array<std::atomic<float>, pmr::numPluginMacros>, pmr::numGlobal> aGAmt {};
     std::array<float, pmr::numSlots> lastSent {};
     std::array<std::atomic<bool>, pmr::numSlots> resend {};
 

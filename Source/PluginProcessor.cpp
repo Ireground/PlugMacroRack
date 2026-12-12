@@ -19,9 +19,7 @@ AudioProcessorValueTreeState::ParameterLayout PlugMacroRackProcessor::createLayo
     auto pctFn = AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return String (roundToInt (v * 100.0f)) + "%"; });
     for (int m = 0; m < pmr::numMacros; ++m)
     {
-        const String name = pmr::isGlobal (m) ? "Global " + String (m + 1)
-                                              : "Card " + String (pmr::cardOf (m) + 1) + " Macro " + String::charToString ((juce_wchar) ('A' + (m - pmr::numGlobal) % pmr::macrosPerCard));
-        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { pmr::macroId (m), 1 }, name,
+        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { pmr::macroId (m), 1 }, pmr::defaultName (m),
                                                            NormalisableRange<float> (0.0f, 1.0f), 0.0f, pctFn));
     }
 
@@ -36,8 +34,7 @@ AudioProcessorValueTreeState::ParameterLayout PlugMacroRackProcessor::createLayo
 
     for (int m = 0; m < pmr::numMacros; ++m)
     {
-        const String pre = pmr::isGlobal (m) ? "G" + String (m + 1) + " "
-                                             : "C" + String (pmr::cardOf (m) + 1) + String::charToString ((juce_wchar) ('A' + (m - pmr::numGlobal) % pmr::macrosPerCard)) + " ";
+        const String pre = "G" + String (m + 1) + " ";
         auto add = [&] (std::unique_ptr<RangedAudioParameter> p) { layout.add (std::move (p)); };
         auto skewed = [] (float lo, float hi, float centre) { NormalisableRange<float> r (lo, hi); r.setSkewForCentre (centre); return r; };
 
@@ -92,7 +89,6 @@ PlugMacroRackProcessor::PlugMacroRackProcessor()
         lastSent[(size_t) s] = -1.0f;
         resend[(size_t) s] = true;
     }
-    for (auto& row : aGAmt) for (auto& a : row) a = 0.0f;
 
     for (int m = 0; m < pmr::numMacros; ++m)
     {
@@ -239,17 +235,6 @@ void PlugMacroRackProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffe
         out[(size_t) m] = type == mods::off ? knob : jlimit (0.0f, 1.0f, knob + depth * (float) mod);
     }
 
-    // ---- global macros push plug-in macros (added on top) -----------------
-    for (int j = 0; j < pmr::numPluginMacros; ++j)
-    {
-        float v = out[(size_t) (pmr::numGlobal + j)];
-        for (int g = 0; g < pmr::numGlobal; ++g)
-        {
-            const float a = aGAmt[(size_t) g][(size_t) j].load();
-            if (a != 0.0f) v += a * out[(size_t) g];
-        }
-        out[(size_t) (pmr::numGlobal + j)] = jlimit (0.0f, 1.0f, v);
-    }
     for (int m = 0; m < pmr::numMacros; ++m)
         macroOut[(size_t) m] = out[(size_t) m];
 
@@ -291,9 +276,6 @@ void PlugMacroRackProcessor::updateAudio()
         aActive[(size_t) s] = li.valid;
         resend[(size_t) s] = true;
     }
-    for (int g = 0; g < pmr::numGlobal; ++g)
-        for (int j = 0; j < pmr::numPluginMacros; ++j)
-            aGAmt[(size_t) g][(size_t) j] = gLinked[(size_t) g][(size_t) j] ? gAmount[(size_t) g][(size_t) j] : 0.0f;
 }
 
 void PlugMacroRackProcessor::setKnob (int m, float v, bool gestureStart, bool gestureEnd)
@@ -341,29 +323,11 @@ int PlugMacroRackProcessor::addCard (int fx, String& message)
         cd.fx = fx;
         cd.guid = reaper.getFXGuid (track, fx);
         cd.name = reaper.getFXName (track, fx);
-        resetCardMacros (c);
         message = "Added " + cd.name;
         return c;
     }
     message = "All " + String (pmr::maxCards) + " plug-in cards are in use. Remove one first.";
     return -1;
-}
-
-void PlugMacroRackProcessor::resetCardMacros (int c)
-{
-    for (int k = 0; k < pmr::macrosPerCard; ++k)
-    {
-        const int m = pmr::pluginMacro (c, k);
-        setKnob (m, 0.0f, true, true);
-        if (auto* p = apvts.getParameter (pmr::pid (m, "type")))
-            p->setValueNotifyingHost (0.0f);
-        macroNames[(size_t) m] = pmr::defaultName (m);
-        for (int g = 0; g < pmr::numGlobal; ++g)
-        {
-            gLinked[(size_t) g][(size_t) (m - pmr::numGlobal)] = false;
-            gAmount[(size_t) g][(size_t) (m - pmr::numGlobal)] = 0.0f;
-        }
-    }
 }
 
 void PlugMacroRackProcessor::removeCard (int c)
@@ -374,8 +338,6 @@ void PlugMacroRackProcessor::removeCard (int c)
         if (links[(size_t) s].valid && links[(size_t) s].fxGuid == cd.guid)
             removeLink (s);
     const String name = cd.name;
-    resetCardMacros (c);
-    if (selectedMacro >= pmr::numGlobal && pmr::cardOf (selectedMacro) == c) selectedMacro = 0;
     cd = Card();
     updateAudio();
     undo ("remove card " + name);
@@ -406,8 +368,8 @@ void PlugMacroRackProcessor::removeParam (int c, int p)
     if (s >= 0) removeLink (s);
     cd.params.remove (i);
     cd.paramNames.remove (i);
-    const int cells = cd.params.size() + (cd.params.size() < pmr::visibleParams ? 1 : 0);
-    const int maxRow = jmax (0, (cells + 2) / 3 - 2);
+    const int rows = cd.params.size() + (cd.params.size() < pmr::visibleRows ? 1 : 0);
+    const int maxRow = jmax (0, rows - pmr::visibleRows);
     cd.scrollRow = jlimit (0, maxRow, cd.scrollRow);
 }
 
@@ -452,16 +414,6 @@ bool PlugMacroRackProcessor::assign (int macro, int fx, int param, String& messa
     auto* track = currentTrack();
     if (track == nullptr || fx < 0 || fx == ourFx || ourFx < 0 || macro < 0 || macro >= pmr::numMacros)
         return false;
-
-    if (pmr::isPluginMacro (macro))
-    {
-        const auto& own = cards[(size_t) pmr::cardOf (macro)];
-        if (! own.used || own.fx != fx)
-        {
-            message = macroNames[(size_t) macro] + " of " + own.name + " only controls " + own.name + ". Use a global macro for other plug-ins.";
-            return false;
-        }
-    }
 
     int c = cardForFx (fx);
     if (c < 0) c = addCard (fx, message);
@@ -609,28 +561,7 @@ int PlugMacroRackProcessor::countTargets (int macro) const
     int c = 0;
     for (auto& li : links)
         if (li.valid && li.find (macro) >= 0) ++c;
-    if (pmr::isGlobal (macro))
-        for (int j = 0; j < pmr::numPluginMacros; ++j)
-            if (gLinked[(size_t) macro][(size_t) j]) ++c;
     return c;
-}
-
-void PlugMacroRackProcessor::toggleMacroLink (int g, int pm)
-{
-    if (! pmr::isGlobal (g) || ! pmr::isPluginMacro (pm)) return;
-    const int j = pm - pmr::numGlobal;
-    auto& on = gLinked[(size_t) g][(size_t) j];
-    on = ! on;
-    gAmount[(size_t) g][(size_t) j] = on ? 0.5f : 0.0f;
-    updateAudio();
-}
-
-void PlugMacroRackProcessor::setMacroAmount (int g, int pm, float amount)
-{
-    if (! pmr::isGlobal (g) || ! pmr::isPluginMacro (pm)) return;
-    const int j = pm - pmr::numGlobal;
-    gAmount[(size_t) g][(size_t) j] = jlimit (-1.0f, 1.0f, amount);
-    aGAmt[(size_t) g][(size_t) j] = gLinked[(size_t) g][(size_t) j] ? gAmount[(size_t) g][(size_t) j] : 0.0f;
 }
 
 void PlugMacroRackProcessor::setParamValue (int fx, int param, double v)
@@ -782,7 +713,7 @@ void PlugMacroRackProcessor::refresh (bool full)
 //  State
 //==============================================================================
 static const Identifier idCards ("Cards"), idCard ("Card"), idLinks ("Links"), idLink ("Link"), idA ("A"),
-                        idGLinks ("GLinks"), idG ("G"), idNames ("Names");
+                        idGLinks ("GLinks"), idNames ("Names");     // GLinks: only in 1.0 states, ignored
 
 void PlugMacroRackProcessor::getStateInformation (MemoryBlock& destData)
 {
@@ -830,19 +761,6 @@ void PlugMacroRackProcessor::getStateInformation (MemoryBlock& destData)
         ls.appendChild (t, nullptr);
     }
     state.appendChild (ls, nullptr);
-
-    ValueTree gs (idGLinks);
-    for (int g = 0; g < pmr::numGlobal; ++g)
-        for (int j = 0; j < pmr::numPluginMacros; ++j)
-            if (gLinked[(size_t) g][(size_t) j])
-            {
-                ValueTree t (idG);
-                t.setProperty ("g", g, nullptr);
-                t.setProperty ("pm", j, nullptr);
-                t.setProperty ("amt", gAmount[(size_t) g][(size_t) j], nullptr);
-                gs.appendChild (t, nullptr);
-            }
-    state.appendChild (gs, nullptr);
 
     ValueTree nm (idNames);
     for (int m = 0; m < pmr::numMacros; ++m)
@@ -905,18 +823,6 @@ void PlugMacroRackProcessor::setStateInformation (const void* data, int sizeInBy
             if (m < 0 || m >= pmr::numMacros || li.find (m) >= 0) continue;
             li.as[(size_t) k++] = { m, (double) at.getProperty ("span", 0.0), (float) at.getProperty ("curve", 0.0f) };
         }
-    }
-
-    for (auto& row : gLinked) row.fill (false);
-    for (auto& row : gAmount) row.fill (0.0f);
-    auto gs = state.getChildWithName (idGLinks);
-    for (int i = 0; i < gs.getNumChildren(); ++i)
-    {
-        auto t = gs.getChild (i);
-        const int g = (int) t.getProperty ("g", -1), j = (int) t.getProperty ("pm", -1);
-        if (g < 0 || g >= pmr::numGlobal || j < 0 || j >= pmr::numPluginMacros) continue;
-        gLinked[(size_t) g][(size_t) j] = true;
-        gAmount[(size_t) g][(size_t) j] = jlimit (-1.0f, 1.0f, (float) t.getProperty ("amt", 0.5f));
     }
 
     auto nm = state.getChildWithName (idNames);
